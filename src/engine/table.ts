@@ -246,7 +246,7 @@ uniform vec3 uCamG; uniform mat4 uGtoClip; uniform vec2 uBlur;
 uniform vec3 uLight; uniform vec3 uLightColor; uniform vec2 uSunDir; uniform float uTan; uniform float uEnv; uniform float uPix;
 uniform float uWell; uniform float uFloor; uniform float uTop; uniform float uLit; uniform float uSun; uniform float uSwell;
 uniform vec3 uFill; uniform vec3 uFillColor; uniform float uNight; uniform float uShoulder; uniform vec3 uSky; uniform vec3 uGround; uniform vec3 uDome; uniform vec3 uGlow;
-uniform vec3 uRimAway; uniform vec3 uRimSun; uniform vec3 uAura;
+uniform vec3 uRimAway; uniform vec3 uRimSun; uniform vec3 uAura; uniform vec3 uSunAt; uniform float uUp;
 uniform float uRiseT; uniform float uSink; uniform sampler2D studioMap; uniform float uRoom;
 uniform vec2 uSpin; uniform float uWind; uniform vec2 uWindDir; uniform float uWindT; uniform float uCloud; uniform vec2 uCloudAt; uniform float uWet;
 uniform float uFlood[${PLACES.length}]; uniform vec2 uPicked;
@@ -359,9 +359,9 @@ vec2 envBRDF(float r, float NoV) {
 // other, and what lies in shade, lit by that sky alone, reads blue against the faces the sun lights.
 vec3 sky(vec3 dir, float rough) {
   float hz = pow(1.0 - clamp(dir.y, 0.0, 1.0), 3.0);
-  vec2 f = dir.xz / max(length(dir.xz), 1e-4), s = uLight.xz / max(length(uLight.xz), 1e-4);
+  vec2 f = dir.xz / max(length(dir.xz), 1e-4), s = uSunAt.xz / max(length(uSunAt.xz), 1e-4);
   float toward = 0.5 + 0.5 * dot(f, s), k = mix(36.0, 4.0, rough);
-  return mix(uDome, mix(uRimAway, uRimSun, toward * toward), hz) + uAura * (pow(max(dot(dir, uLight), 0.0), k) * (k + 2.0) / 38.0);
+  return mix(uDome, mix(uRimAway, uRimSun, toward * toward), hz) + uAura * (pow(max(dot(dir, uSunAt), 0.0), k) * (k + 2.0) / 38.0);
 }
 // The room (tinted by the sky: blue through twilight, low at night) under that sky, and under the horizon the city's
 // own streets, which is what a facade mirrors: lit by the sun by day and by the lamps at night. After dark the city's
@@ -409,8 +409,11 @@ vec3 steel(vec3 n, vec3 V, vec3 f0, float rough, float lit, vec3 envC, float bro
   // The satin's sheen toward a low sun is some ten times a lit face: a film's shoulder rolls it off above uShoulder (3
   // by day), so the flat tops hold a bright grey with their grain in it instead of one white sheet (the harbour's
   // glints keep theirs). After dark it rolls off far lower (0.3), as the moon's sheen would otherwise paint them white.
+  // Under the shoulder a lit face is lifted to it, by as much as the light has come in (uUp): lifted whatever the light,
+  // the first trace of the moon painted every roof at full strength within a minute of the sun going (until 23 December).
   float L = dot(direct, vec3(0.2126, 0.7152, 0.0722)), over = max(L - uShoulder, 0.0);
-  direct *= mix(1.0, (uShoulder + over / (1.0 + over / uShoulder)) / max(L, 1e-4), clamp(broad * 2.4, 0.0, 1.0));
+  float held = over > 0.0 ? uShoulder + over / (1.0 + over / uShoulder) : mix(L, uShoulder, uUp);
+  direct *= mix(1.0, held / max(L, 1e-4), clamp(broad * 2.4, 0.0, 1.0));
   if (uNight > 0.01) direct += brdf(n, V, uFill, f0, mix(a2, 0.16, broad), NoV) * uFillColor * uSun;
   vec2 ab = envBRDF(rough, NoV);
   return min(direct, vec3(48.0)) + envC * (f0 * ab.x + ab.y);
@@ -1096,7 +1099,7 @@ export function createPinTable(o: {
   const u = {
     tMax: { value: maxRT.texture }, tOpen: { value: openRT.texture }, tRest: { value: restTex }, tShadow: { value: shA.texture }, tSim: { value: simA.texture }, tLamp: { value: lampTex }, envMap: { value: roomEnv.texture }, studioMap: { value: studioEnv.texture },
     uFill: { value: new THREE.Vector3(0, 1, 0) }, uFillColor: { value: new THREE.Vector3() }, uNight: { value: 0 }, uShoulder: { value: 3 }, uSky: { value: new THREE.Vector3(1, 1, 1) }, uGround: { value: new THREE.Vector3() }, uDome: { value: new THREE.Vector3() }, uGlow: { value: new THREE.Vector3() },
-    uRimAway: { value: new THREE.Vector3() }, uRimSun: { value: new THREE.Vector3() }, uAura: { value: new THREE.Vector3() },
+    uRimAway: { value: new THREE.Vector3() }, uRimSun: { value: new THREE.Vector3() }, uAura: { value: new THREE.Vector3() }, uSunAt: { value: new THREE.Vector3(0, 1, 0) }, uUp: { value: 1 },
     uCamG: { value: new THREE.Vector3() }, uGtoClip: { value: new THREE.Matrix4() }, uBlur: { value: new THREE.Vector2(1, 0) },
     uLight: { value: new THREE.Vector3(0, 1, 0) }, uLightColor: { value: new THREE.Vector3(10, 10, 10) }, uSunDir: { value: new THREE.Vector2(0, 1) }, uTan: { value: 1 }, uEnv: { value: 4.5 },
     uPix: { value: 0.001 }, uWell: { value: WELL }, uFloor: { value: FLOOR }, uTop: { value: TOP }, uLit: { value: 1 }, uSun: { value: 1 }, uSwell: { value: 0 }, uPitch: { value: PITCH },
@@ -1137,7 +1140,7 @@ export function createPinTable(o: {
   // the old shadows with the sun they were cast by, so the two always agree.
   let light: Light = lightAt(o.at ?? new Date()), lightTime = o.at ?? new Date(), lightMs = 0, lightHours = NaN;
   const sunL = new THREE.Vector3(), sunBase = new THREE.Vector3(), tip = new THREE.Vector2(), tipCast = new THREE.Vector2(1e6, 1e6);
-  const UP = new THREE.Vector3(0, 1, 0), GREY = new THREE.Vector3(0.36, 0.37, 0.39), CITY_SKY = new THREE.Vector3(0.16, 0.13, 0.105);
+  const UP = new THREE.Vector3(0, 1, 0), GREY = new THREE.Vector3(0.36, 0.37, 0.39), CITY_SKY = new THREE.Vector3(0.16, 0.13, 0.105), BLUE_HOUR = new THREE.Vector3(0.05, 0.075, 0.13);
   // The visitor's turn of the table (radians, about its centre): the sun and the room stay where they are, so the light
   // falls on the city from another side and the shadows wheel round.
   let spin = 0;
@@ -1170,7 +1173,7 @@ export function createPinTable(o: {
       // The sky (the shader's sky()): by day a clear blue over a paler horizon; as the sun gets low the blue overhead
       // deepens and the horizon under the sun and the glow round it go gold; under cloud all of it one grey, brighter,
       // and the glow gone.
-      const gold = 1 - THREE.MathUtils.smoothstep(light.el, 3, 24), sk = light.day * (1 + 0.9 * cl);
+      const gold = 1 - THREE.MathUtils.smoothstep(light.sunEl, 3, 24), sk = light.day * (1 + 0.9 * cl);
       const tone = (out: THREE.Vector3, a: number[], b: number[]) => out.set(a[0] + (b[0] - a[0]) * gold, a[1] + (b[1] - a[1]) * gold, a[2] + (b[2] - a[2]) * gold).lerp(GREY, cl).multiplyScalar(sk);
       tone(u.uDome.value, [0.15, 0.22, 0.4], [0.12, 0.19, 0.46]);
       tone(u.uRimAway.value, [0.34, 0.38, 0.44], [0.3, 0.3, 0.48]);
@@ -1181,7 +1184,11 @@ export function createPinTable(o: {
       // roofs and the harbour hold, so a night without a moon still reads.
       const haze = n * (1 + 1.2 * cl);
       u.uDome.value.addScaledVector(CITY_SKY, haze); u.uRimAway.value.addScaledVector(CITY_SKY, haze); u.uRimSun.value.addScaledVector(CITY_SKY, haze);
+      // Between the sun and the moon the roofs hold the blue of the twilight overhead, so that quarter of an hour isn't
+      // the darkest of the evening.
+      u.uDome.value.addScaledVector(BLUE_HOUR, light.dusk);
       u.uNight.value = n;
+      u.uUp.value = light.up;
       u.uShoulder.value = 3 - 2.7 * n;   // the satin's sheen held to a dim grey after dark (Oliver, 20 October)
       // The wind blows towards its bearing + 180°: in the grid (x east, z south), turned with the table below.
       const to = THREE.MathUtils.degToRad(wx.from + 180 - GRID_NORTH);
@@ -1193,6 +1200,9 @@ export function createPinTable(o: {
     else sunL.copy(sunBase);
     sunL.applyAxisAngle(UP, -spin);
     u.uLight.value.copy(sunL);
+    // The sky's glow stays over the sun after it has set, while the light that casts the shadows passes to the moon.
+    const sunUp = Math.max(light.sunEl, 1.6);
+    toGrid(light.sunAz + tiltAz, Math.max(sunUp + tiltEl, sunUp * 0.5), u.uSunAt.value).applyAxisAngle(UP, -spin);
     toGrid(305, 11, u.uFill.value).applyAxisAngle(UP, -spin);   // the room's low lamp, beyond the table to the north-west
     u.uSpin.value.set(Math.cos(spin), Math.sin(spin));
     u.uWindDir.value.copy(windDir).rotateAround(new THREE.Vector2(), spin);

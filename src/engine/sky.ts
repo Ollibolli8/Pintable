@@ -53,8 +53,11 @@ export type Light = {
   kind: "sun" | "moon" | "night";         // what the caption names: the sun while it is up, else the moon, else neither
   az: number; el: number;                 // where the light that casts the shadows stands (degrees): the sun, or the moon
   shadeEl: number;                        // the elevation the shading uses (never quite flat)
+  sunAz: number; sunEl: number;           // where the sun itself is, up or down: the glow it leaves in the sky stays there
   color: [number, number, number];        // that light, linear, times its irradiance on the table (none once both are down)
+  up: number;                             // how far that light has come in: 0 as the sun hands over to the moon, 1 once it stands
   day: number;                            // 1 while the sun is well up, 0 once civil twilight ends (7° down): the sky's own light
+  dusk: number;                           // the blue hour: 1 as the sun hands over to the moon, 0 at sunset and once the twilight is over
   night: number;                          // 0 by day, 1 once the sky is dark: the city's lamps come on from sunset
   sky: [number, number, number];          // the room's light: neutral by day, blue through twilight, low and cool at night
 };
@@ -74,16 +77,17 @@ export function lightAt(t: Date): Light {
   const twilight = smooth(-12, -2, sun.el) * (1 - smooth(-1, 6, sun.el));
   const tone = (d: [number, number, number], n: [number, number, number]): [number, number, number] =>
     [1 + (d[0] - 1) * twilight + (n[0] - 1) * night * (1 - twilight), 1 + (d[1] - 1) * twilight + (n[1] - 1) * night * (1 - twilight), 1 + (d[2] - 1) * twilight + (n[2] - 1) * night * (1 - twilight)];
-  const sky = tone([0.55, 0.7, 1.2], [0.2, 0.23, 0.32]), day = smooth(-7, 8, sun.el);
+  const sky = tone([0.55, 0.7, 1.2], [0.2, 0.23, 0.32]), day = smooth(-7, 8, sun.el), sunAz = sun.az, sunEl = sun.el;
+  const dusk = smooth(-7, -3, sun.el) * smooth(0, -3, sun.el);
   if (sun.el > -3) {
     const k = smooth(2, 24, sun.el), e = (6 + 9 * k) * smooth(-3, 3, sun.el);
     return { kind: sun.el > -0.83 ? "sun" : "night", az: sun.az, el: sun.el, shadeEl: Math.max(sun.el, 1.6),
-      color: [e, e * (0.56 + 0.38 * k), e * (0.34 + 0.52 * k)], day, night, sky };
+      color: [e, e * (0.56 + 0.38 * k), e * (0.34 + 0.52 * k)], up: smooth(-3, -1, sun.el), day, dusk, night, sky, sunAz, sunEl };
   }
   const moon = moonAt(t);
   const e = (1.3 + 1.6 * moon.lit) * smooth(0, 5, moon.el) * smooth(-3, -8, sun.el);
   return { kind: moon.el > 0 ? "moon" : "night", az: moon.az, el: moon.el, shadeEl: Math.max(moon.el, 3),
-    color: [e * 0.72, e * 0.82, e], day, night, sky };
+    color: [e * 0.72, e * 0.82, e], up: smooth(0, 5, moon.el) * smooth(-3, -6, sun.el), day, dusk, night, sky, sunAz, sunEl };
 }
 
 function smooth(a: number, b: number, x: number) {
