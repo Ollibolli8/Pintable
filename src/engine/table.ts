@@ -40,7 +40,10 @@ const WATER = -1;                                          // the harbour sits 2
 export const RISE = 4.0;                                   // the arrival: seconds of the rise, the last pin settled
 /** The grid (pins across), a pin in city metres and in metres, and the pocket's radius (m): for the page round the table. */
 export const GRID = { n: N, cityM: CITY_M, pitch: PITCH, pocket: WELL * PITCH };
-const SLOW = 3.0;                                          // shown in slow motion: real seconds to one of the rise (12 s)
+const SLOW = 2.15;                                         // 8.6 real seconds for the four-second spring clock
+// The high pins at the origin rise with their neighbours to the belfry, then telescope out in height order.
+// Count the last stroke 0.34 s into its travel, once the new section is clear of its neighbours.
+const strike = (delay: number, height: number) => delay < 0.66 && height > 22 ? 2.76 + 0.055 * (height - 22) : delay;
 const BOAT_DIP = 0.35;                                     // how far a hull holds the water under it down, units
 // The tracer's steps a ray: enough to cross the table at the hero's low angles (`?pins-debug=6` shows rays out of steps
 // in red). The fine table's blocks are half as wide, so a ray takes more of them.
@@ -102,14 +105,25 @@ void main() {
   if (r.g < 0.5) { gl_FragColor = vec4(uFloor, uFloor, 0.0, 0.0); return; }
   // (a landmark's pins carry minus its number where a street's carry their lamp)
   float lift = r.a < -0.5 ? (abs(r.a + uLift.x) < 0.5 ? uLift.y : 0.0) + (abs(r.a + uLift.z) < 0.5 ? uLift.w : 0.0) : 0.0;
-  float tall = smoothstep(10.0, 30.0, r.r);
-  float tau = (uTime - r.b) * mix(1.0, 0.42, tall);
-  // The spring: 13 rad/s, damping 0.32 (one bounce you see), 0.62 for the tallest.
-  float Z = mix(0.32, 0.62, tall), W = 13.0, WD = W * sqrt(1.0 - Z * Z);
-  float rise = tau <= 0.0 ? 0.0 : tau > 3.0 ? 1.0 : 1.0 - exp(-Z * W * tau) * (cos(WD * tau) + Z * W / WD * sin(WD * tau));
+  float head = r.r;
+  if (uTime < 4.0) {
+    float age = uTime - r.b, tall = smoothstep(9.0, 29.0, r.r - GLEAM);
+    float tau = max(0.0, age) * mix(1.0, mix(0.55, 0.42, GLEAM), tall);
+    float Z = mix(mix(0.36, 0.67, tall), mix(0.32, 0.62, tall), GLEAM), W = 13.0, WD = W * sqrt(1.0 - Z * Z);
+    float rise = 1.0 - exp(-Z * W * tau) * (cos(WD * tau) + Z * W / WD * sin(WD * tau));
+    head *= rise;
+    if (GLEAM < 0.5) {
+      float press = max(0.0, 1.0 - abs(age + 0.12) / 0.13);
+      head -= 1.65 * press * press;
+      if (r.b < 0.66 && r.r > 22.0) {
+        float t = clamp((uTime - 2.42 - 0.055 * (r.r - 22.0)) / 0.54, 0.0, 1.0);
+        head = 22.0 * rise + (r.r - 22.0) * (smoothstep(0.0, 0.85, t) + 0.018 * sin(3.141593 * max(0.0, 3.0 * t - 2.0)));
+      }
+    }
+  }
   float u = length(mid(c) - 256.0) / 256.0;
   float sink = smoothstep(u, u + 0.4, uSink * 1.4);
-  float rest = (r.r * rise + lift) * (1.0 - sink);
+  float rest = (head + lift) * (1.0 - sink);
   float level = rest + texelFetch(tSim, c, 0).r, hull = 0.0;
   if (r.g > 1.5) {
     // (the simulation holds the water under a hull down by uBoatDip, so the deck stands its height over the water round it)
@@ -260,9 +274,10 @@ const float RAD = 0.465, CHAMFER = 0.1, DOME = 0.7;
 const vec3 LAMP = vec3(1.0, 0.56, 0.24), WINDOW = vec3(1.0, 0.74, 0.46), FLOOD = vec3(1.0, 0.8, 0.56);
 
 ${RND_GLSL}
+` +
 // Each pin's material (materials.py, from OpenStreetMap): 0 steel, 1 patinated copper, 2 dark copper, 3 gilt, 4 a
 // tree's crown, 5 lawn. The land's kind is 1 + 0.08 x the material (so the press still treats it all as land).
-int matOf(float kind) { return kind > 1.5 ? 0 : int((kind - 1.0) * 12.5 + 0.5); }
+/* glsl */ `int matOf(float kind) { return kind > 1.5 ? 0 : int((kind - 1.0) * 12.5 + 0.5); }
 // How a material looks in the harbour's mirror, against plain steel.
 vec3 matTint(int mt) {
   return mt == 1 ? vec3(0.42, 0.78, 0.66) : mt == 2 ? vec3(0.8, 0.5, 0.36) : mt == 3 ? vec3(1.3, 1.0, 0.5) : mt == 4 ? vec3(0.2, 0.3, 0.17) : mt == 5 ? vec3(0.3, 0.42, 0.26) : vec3(1.0);
@@ -272,17 +287,20 @@ float staying(ivec2 c) {
   float u = length(mid(c) - 256.0) / 256.0;
   return 1.0 - smoothstep(0.6, 1.0, smoothstep(u, u + 0.4, uSink * 1.4));
 }
+` +
 // Whether a pin is the city's yet (1) or still the plinth's blank steel (0). Its part of the plan shows a moment before
 // it rises (the harbour polishes, the streets light) and goes as it sinks flush, so the table starts and ends as one
 // even satin disc with no trace of the map on it.
-float presence(ivec2 c, float delay) { return smoothstep(-0.45, -0.1, uRiseT - delay) * staying(c); }
+/* glsl */ `float exposed(float delay) { return smoothstep(-0.075 - 0.375 * GLEAM, 0.08 - 0.18 * GLEAM, uRiseT - delay); }
+float presence(ivec2 c, float delay) { return exposed(delay) * staying(c); }
 int gIters = 0;
 float pick(vec4 m, int l) { return l == 0 ? m.r : l == 1 ? m.g : l == 2 ? m.b : m.a; }
 
+` +
 // Through the city from o (inside the volume) along d, at most tEnd: the first pin it meets. Coarse blocks first; a
 // level down only where the ray dips under a block's tallest pin, and straight down to that height when it does. A
 // block is 1, 4, 16 or 64 texels across; cell is the texel hit.
-bool trace(vec3 o, vec3 d, float tEnd, int steps, out float tHit, out ivec2 cell, out int face) {
+/* glsl */ `bool trace(vec3 o, vec3 d, float tEnd, int steps, out float tHit, out ivec2 cell, out int face) {
   tHit = 0.0; cell = ivec2(0); face = 0;
   vec2 dir = d.xz;
   vec2 sgn = vec2(dir.x >= 0.0 ? 1.0 : -1.0, dir.y >= 0.0 ? 1.0 : -1.0);
@@ -352,23 +370,25 @@ vec2 envBRDF(float r, float NoV) {
   float a = min(k.x * k.x, exp2(-9.28 * NoV)) * k.x + k.y;
   return vec2(-1.04, 1.04) * a + k.zw;
 }
+` +
 // The sky by day as the steel mirrors it, in the table's space (where the sun is): deepest overhead (uDome), paler down
 // to the horizon, where it is lighter under the sun (uRimSun) than away from it (uRimAway), and brightest round the sun
 // itself (uAura), a glow the rougher steel spreads wider. As the sun gets low the horizon under it and its glow go gold
 // while the sky overhead and away from it stays blue: a domed head reads warm on its sunward side and cool on the
 // other, and what lies in shade, lit by that sky alone, reads blue against the faces the sun lights.
-vec3 sky(vec3 dir, float rough) {
+/* glsl */ `vec3 sky(vec3 dir, float rough) {
   float hz = pow(1.0 - clamp(dir.y, 0.0, 1.0), 3.0);
   vec2 f = dir.xz / max(length(dir.xz), 1e-4), s = uSunAt.xz / max(length(uSunAt.xz), 1e-4);
   float toward = 0.5 + 0.5 * dot(f, s), k = mix(36.0, 4.0, rough);
   return mix(uDome, mix(uRimAway, uRimSun, toward * toward), hz) + uAura * (pow(max(dot(dir, uSunAt), 0.0), k) * (k + 2.0) / 38.0);
 }
+` +
 // The room (tinted by the sky: blue through twilight, low at night) under that sky, and under the horizon the city's
 // own streets, which is what a facade mirrors: lit by the sun by day and by the lamps at night. After dark the city's
 // own glow hangs low in the sky, so the harbour mirrors a dark amber with the swell running through it rather than
 // nothing. The city's sky goes with the city: a pin that has sunk flush at the end (gCity 0) mirrors the studio it
 // stands in, lit as the studio is, so the empty table reads as the plinth's own steel top rather than a dark hole.
-float gCity = 1.0;
+/* glsl */ `float gCity = 1.0;
 vec3 env(vec3 dirL, float rough) {
   vec3 dirG = dirL;                                                // (the sky goes round with the sun)
   dirL = vec3(uSpin.x * dirL.x + uSpin.y * dirL.z, dirL.y, uSpin.x * dirL.z - uSpin.y * dirL.x);   // the room stays put as the table turns
@@ -380,10 +400,11 @@ vec3 env(vec3 dirL, float rough) {
   return mix(textureCubeUV(studioMap, dirL, rough).rgb * uRoom, city, gCity);
 }
 
+` +
 // A head turned on a lathe: its steel smoother along the rings the tool left (gT, the way round the head at the point)
 // than across them, so the light's highlight on it runs out from its middle in a streak, as on any machined part. gAn:
 // how much of that a pixel sees (only up close; 0 everywhere else).
-vec3 gT = vec3(1.0, 0.0, 0.0);
+/* glsl */ `vec3 gT = vec3(1.0, 0.0, 0.0);
 float gAn = 0.0;
 vec3 brdf(vec3 n, vec3 V, vec3 L, vec3 f0, float a2, float NoV) {
   vec3 H = normalize(V + L);
@@ -397,11 +418,12 @@ vec3 brdf(vec3 n, vec3 V, vec3 L, vec3 f0, float a2, float NoV) {
   }
   return D * smithV(a2, NoV, NoL) * F * NoL;
 }
+` +
 // Steel under the light, the room's own low lamp after dark (no shadows: it is broad and close) and the room. n and V
 // in table space; lit is the light's visibility. The land's steel is satin, bead-blasted: besides its sheen it has a
 // broad lobe and a matt one (broad of them), so a face the light falls on reads lit from any side, and the shadows
 // read as a sundial's at any hour, not only when the sun stands behind the city; the harbour's is polished, all sheen.
-vec3 steel(vec3 n, vec3 V, vec3 f0, float rough, float lit, vec3 envC, float broad) {
+/* glsl */ `vec3 steel(vec3 n, vec3 V, vec3 f0, float rough, float lit, vec3 envC, float broad) {
   float a2 = max(pow4(rough), 1.2e-5), NoV = max(dot(n, V), 1e-3);
   vec3 sun = mix(brdf(n, V, uLight, f0, a2, NoV), brdf(n, V, uLight, f0, 0.16, NoV), broad)
            + f0 * (broad * 0.2 * max(dot(n, uLight), 0.0));
@@ -421,12 +443,13 @@ vec3 steel(vec3 n, vec3 V, vec3 f0, float rough, float lit, vec3 envC, float bro
 
 float hash3(ivec2 c, int a) { return float(pcg(uint(c.x) * 1031u + pcg(uint(c.y) * 7u + pcg(uint(a)))) >> 8u) / 16777215.0; }
 
+` +
 // After dark the city lights up: lamps along the streets and quays, pins whose heads glow (each comes on at its own
 // moment through dusk), and windows along the facades, floor by floor (3 m, 1.2 units), some of them lit. lamp is the
 // pin's lamp (0 none), h its height, fp the pins a pixel spans, many whether it holds several.
 // The streets themselves glow faintly, more in some quarters than others (a noise 30 m across), so from far off the
 // street plan draws itself in gold between the dark blocks.
-float vnoise(vec2 p) {
+/* glsl */ `float vnoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   f = f * f * (3.0 - 2.0 * f);
   ivec2 a = ivec2(i) + 4096;
@@ -461,10 +484,11 @@ vec3 glow(ivec2 c, vec3 P, int face, float h, float fp, float many, float lamp, 
   return mix(one, avg, far);
 }
 
+` +
 // A boat's lights after dark: its cabin's windows along its sides and its glass roof lit from inside, and its running
 // lights (white at the mast and the stern, red to port, green to starboard), each a point the pixel always holds. P is
 // the point hit, on boat i; h its pin's height.
-vec3 boatGlow(int i, vec3 P, int face, float h, float many) {
+/* glsl */ `vec3 boatGlow(int i, vec3 P, int face, float h, float many) {
   vec4 b = uBoat[i], z = uBoatSize[i];
   vec2 d = P.xz - b.xy, l = vec2(dot(d, b.zw), dot(d, vec2(b.w, -b.z)));
   float cab = cabinAt(l, z);
@@ -477,10 +501,11 @@ vec3 boatGlow(int i, vec3 P, int face, float h, float many) {
   return e + vec3(1.0, 0.93, 0.82) * (pt.x + pt.y) + vec3(1.0, 0.08, 0.04) * pt.z + vec3(0.1, 1.0, 0.35) * pt.w;
 }
 
+` +
 // A landmark floodlit after dark: lamps at its walls' foot, spaced along them, so the light is brightest low and fans
 // up the wall in scallops; a tower or a spire is lit to its tip, a roof only grazed. id is the landmark's number (its
 // pins' rest.a is minus it), P the point hit on its pin, h the pin's height. Returns the light's strength there.
-float flood(float id, vec3 P, int face, float h, float many) {
+/* glsl */ `float flood(float id, vec3 P, int face, float h, float many) {
   float k = uFlood[int(id + 0.5) - 1];
   if (k <= 0.0) return 0.0;
   if (face == 0) return 0.1 * k;
@@ -490,18 +515,20 @@ float flood(float id, vec3 P, int face, float h, float many) {
   return k * scallop * mix(0.3 + 0.7 * exp(-max(P.y, 0.0) / 7.0), 0.7, spire);
 }
 
+` +
 // Whether a point sees the light. The shadow texture holds, per pin, the height a point at the pin's centre must clear;
 // a point nearer the light clears it lower (the pins that shade it are that much further off), so a shadow's edge
 // runs across a pin's top where it falls, not pin by pin.
-float sunSeen(ivec2 c, vec3 P, float fp) {
+/* glsl */ `float sunSeen(ivec2 c, vec3 P, float fp) {
   float need = texelFetch(tShadow, c, 0).r + dot(P.xz - mid(c), uSunDir) * uTan;
   float w = 0.015 + 0.5 * fp / RES * uTan + 0.3 * uCloud * uCloud;
   return smoothstep(-w, w, P.y - need);
 }
+` +
 // The clouds' shadows: the forecast's cover as a field of soft cells 300-600 m across, cast from a layer over the
 // table along the sun and drifting with the wind (faster than life, as a miniature's time-lapse runs). Past nine
 // tenths of cover the cells close: overcast, the sun's light a tenth of itself everywhere.
-float cloudShade(vec3 P) {
+/* glsl */ `float cloudShade(vec3 P) {
   if (uCloud < 0.02) return 1.0;
   vec2 q = (P.xz + uSunDir * min((90.0 - P.y) / max(uTan, 0.08), 900.0)) / 170.0 + uCloudAt;
   float n = 0.68 * vnoise(q) + 0.32 * vnoise(q * 2.3 + 5.1);
@@ -550,12 +577,12 @@ void main() {
     float bTop = 0.0, bSd = 1e4; int bI = -1; vec2 bL = vec2(0.0);
     float bCov = water ? boatAt(mid(c), bTop, bI, bL, bSd) : 0.0;
     bool boat = bCov > 0.3;
-    float m = smoothstep(-0.45, -0.1, uRiseT - rest.b) * gCity, wm = water && !boat ? m : 0.0;   // (a blank pin: land's steel, unlit)
+    float m = exposed(rest.b) * gCity, wm = water && !boat ? m : 0.0;   // (a blank pin: land's steel, unlit)
     vec2 sgn = vec2(d.x >= 0.0 ? 1.0 : -1.0, d.z >= 0.0 ? 1.0 : -1.0);
     vec3 n = face == 0 ? vec3(0.0, 1.0, 0.0) : face == 1 ? vec3(-sgn.x, 0.0, 0.0) : vec3(0.0, 0.0, -sgn.y);
     float fp = dist * uPix / max(abs(dot(n, V)), 0.2) * RES; // pins a pixel spans here
     float many = smoothstep(0.4, 1.6, fp);                   // past ~1 pin a pixel, the pixel holds their average
-    float gap, ao = 1.0, lath = 0.0, even = 0.0, wall = 1.0;
+    float gap, ao = 1.0, lath = 0.0, even = 0.0, wall = 1.0, cut = 0.0, grain = 0.0;
     vec3 lathT = vec3(1.0, 0.0, 0.0);
     if (kind < 0.5) {
       // The pocket's floor and the pins' feet: near black.
@@ -595,8 +622,10 @@ void main() {
         vec2 uv = (P.xz - mid(c)) * RES;                       // (in pins)
         float rr = length(uv);
         vec2 out2 = rr > 1e-4 ? uv / rr : vec2(0.0);
-        float rim = clamp((rr - (RAD - CHAMFER)) / CHAMFER, 0.0, 1.0) * clamp(CHAMFER / fp - 0.4, 0.0, 1.0);
-        float lean = (DOME * rr * (1.0 - wm) + rim * rim * 1.1) * (1.0 - many);
+        float width = max(CHAMFER, fp * 0.68);
+        float rim = smoothstep(RAD - width, RAD, rr) * CHAMFER / width;
+        cut = rim * (1.0 - many) * (1.0 - wm) * (0.6 + 0.4 * dot(out2, V.xz));
+        float lean = (DOME * rr * (1.0 - wm) + rim * 0.86) * (1.0 - many);
         n = normalize(vec3(out2.x * sin(lean) + jitter.x, cos(lean), out2.y * sin(lean) + jitter.y));
         // Turned on a lathe (brdf()): seen up close, a head a few pixels across or more.
         lath = (1.0 - wm) * (1.0 - many) * clamp(2.0 - fp * 3.5, 0.0, 1.0) * smoothstep(0.02, 0.12, rr);
@@ -610,15 +639,18 @@ void main() {
         // A pin's side: a rod, its normal turning across it; rounded into the head at the top.
         float along = ((face == 1 ? P.z : P.x) - (face == 1 ? mid(c).y : mid(c).x)) * RES;   // (in pins)
         float down = (h - P.y) * RES;
-        float a = asin(clamp(along / RAD, -1.0, 1.0)) * (1.0 - many);
-        n = n * cos(a) + (face == 1 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)) * sin(a);
-        float band = (1.0 - clamp(down / CHAMFER, 0.0, 1.0)) * clamp(CHAMFER / fp - 0.4, 0.0, 1.0);
+        float side = clamp(along / RAD, -1.0, 1.0) * (1.0 - many);
+        n = n * sqrt(max(0.0, 1.0 - side * side)) + (face == 1 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)) * side;
+        float width = max(CHAMFER, 0.65 * fp);
+        float band = max(0.0, 1.0 - down / width) * CHAMFER / width;
+        cut = band * (1.0 - many);
+        grain = (1.0 - smoothstep(0.06, 0.38, fp)) * sin(along * 24.0 + rn.w * 6.28);
         n = normalize(n + vec3(0.0, band * 1.2, 0.0));
         gap = mix(smoothstep(RAD - 0.5 * fp, RAD + 0.5 * fp, abs(along)), 1.0 - 2.0 * RAD, many);
         // Darker towards a facade's foot, where the street in front of it meets it.
         ivec2 front = clamp(c - ivec2(face == 1 ? int(sgn.x) : 0, face == 2 ? int(sgn.y) : 0), ivec2(0), ivec2(NT - 1));
         float ground = texelFetch(tMax, front, 0).r;
-        ao = 0.28 + 0.72 * (1.0 - exp(-max(P.y - ground, 0.0) / 4.5));
+        ao = 0.16 + 0.84 * (1.0 - exp(-max(P.y - ground, 0.0) / 4.1));
         // A step in a roof a pixel or less tall (a pitched roof's pins, seen from further off) is most of the pixel's
         // roof, so it takes the roof's light (up, the roof's sky, the gaps between heads); lit as a wall, it speckles
         // the roofs, dark against lit heads (most of all after dark). A wall less than a floor tall has no windows.
@@ -630,6 +662,7 @@ void main() {
       }
       float rough = mix(mix(0.22, 0.32, rn.x), mix(0.035, 0.08, rn.x), wm);
       rough = mix(rough, mix(0.3, 0.09, wm), many);
+      rough *= 1.0 - 0.38 * cut - 0.12 * grain;
       rough *= 1.0 - 0.45 * uWet * (1.0 - wm);                   // rain: the land's steel wet and glossier
       // Up close the tilt is in the normal; far off, a pixel's pins spread the highlight instead.
       rough = sqrt(rough * rough + many * (tilt * 9.0 + 0.06 * (1.0 - wm)));
@@ -679,6 +712,23 @@ void main() {
       gT = lathT; gAn = lath;
       col = steel(n, V, f0, rough, lit, envC, 0.42 * (1.0 - wm)) * ao;
       gAn = 0.0;
+      if (mt == 0 && !water) {
+        float seam = (1.0 - many) * smoothstep(0.14, 0.52, gap);
+        col *= vec3(0.85, 0.89, 0.95) * (1.0 - 0.42 * seam + 0.19 * grain);
+      }
+      col += (envC + uSky * uEnv * 0.48) * f0 * (ao * cut * 1.15);
+      if (GLEAM < 0.5 && uRiseT < 4.0) {
+        float age = uRiseT - rest.b;
+        float crest = max(0.0, 1.0 - abs(age + 0.016) * 12.0);
+        float flash = crest * crest * (0.4 + rn.y * rn.y * 2.2);
+        col *= mix(vec3(0.115, 0.135, 0.17), vec3(1.0), m);
+        col *= 1.0 - 0.65 * max(0.0, 1.0 - abs(age + 0.12) * 11.0);
+        if (rest.b < 0.66 && (mt == 2 || mt == 3)) {
+          float glint = max(0.0, 1.0 - abs(P.y - (uRiseT - 2.28) * 25.8) * 0.34);
+          flash += glint * glint * (mt == 3 ? 5.0 : 2.6);
+        }
+        col += (envC + uSky * uEnv) * vec3(0.76, 0.88, 1.0) * f0 * (ao * flash);
+      }
       if ((mt == 1 || mt >= 4) && m > 0.0) {
         // The patina (verdigris), the trees' crowns and the lawns: coloured, matt; darker wet. Leaves glow a little
         // with the sun behind them.
@@ -730,7 +780,7 @@ void main() {
       col = DEBUG == 6 ? (iters >= STEPS - 1 ? vec3(4.0, 0.0, 0.0) : vec3(float(iters) / float(STEPS))) : DEBUG == 1 ? vec3(lit) : DEBUG == 2 ? n * 0.5 + 0.5 : DEBUG == 3 ? envC : DEBUG == 4 ? vec3(ao) : vec3(texelFetch(tShadow, c, 0).r - h) * 0.1 + 0.5;
 #endif
     }
-    col *= 1.0 - gap * 0.94;
+    col *= 1.0 - gap * 0.99;
   }
   col *= uLit;
   gl_FragColor = vec4(col, 1.0);
@@ -778,9 +828,11 @@ export function createPinTable(o: {
   let passesIn: Promise<unknown> = Promise.resolve();
   // The arrival's clock (seconds of the rise, which runs slowed: SLOW real seconds to one), -1 until it starts; rush()
   // speeds it up when the visitor scrolls before it is over.
-  let introT = -1, introSpeed = 1;
-  // The arrival's order: each pin's delay, sorted, to count the pins that have risen.
-  let order = new Float32Array(0);
+  let introT = -1, introSpeed = 1, rushing = false;
+  // One fixed interval [0, RISE] for the CPU count and GPU springs. Binning during the delay pass
+  // avoids a second walk over a million cells and the rounded first delay can never land in bin -1.
+  const STEPS = 1 << 16;
+  let order = new Uint32Array(0);
   let simLive = false, simIdx = 0, dirty = true, hulls = false, shadowDirty = true, lastSink = -1;
   let waterPins = new Int32Array(0);                       // the harbour's pins, for the rain to fall on
   // The landmarks (PLACES' buildings, by their place in it): where each stands in the grid, its tallest pin and how far
@@ -844,29 +896,24 @@ export function createPinTable(o: {
     // A colour-managed decode would shift the bytes: then the counts are off, and the hero stays as it was.
     if (pins !== PINS_COUNT || best < 30 || best > 45) throw new Error(`city: ${pins} pins, tallest ${best.toFixed(1)}`);
     const peak = { col: (bestAt % NT + 0.5) / RES, row: (Math.floor(bestAt / NT) + 0.5) / RES, h: best };
-    // The wave runs out from the tower after a moment of the bare table: 2 s of the rise to the far edge, each pin a
+    // The wave runs out from the tower after a moment of bare steel, to the far edge in 2.4 s, each pin a
     // little early or late.
-    const delays = new Float32Array(pins);
-    let seed = 7, count = 0, lo = Infinity, hi = -Infinity;
+    const steps = new Uint32Array(STEPS);
+    let seed = 7;
     const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
     await slices(NT * NT, (a, b) => {
       for (let i = a; i < b; i++) {
         const col = (i % NT + 0.5) / RES, row = (Math.floor(i / NT) + 0.5) / RES;
-        const r = Math.hypot(col - peak.col, row - peak.row);
-        const delay = 0.6 + r * 0.0062 + (rand() - 0.5) * 0.09;
+        const dx = col - peak.col, dz = row - peak.row, r = Math.sqrt(dx * dx + dz * dz);
+        const delay = 0.56 + r * 0.0072 + (rand() - 0.5) * 0.055;
         rest[i * 4 + 2] = delay;
-        if (rest[i * 4 + 1] > 0.5) { delays[count++] = delay; lo = Math.min(lo, delay); hi = Math.max(hi, delay); }
+        if (rest[i * 4 + 1] > 0.5) {
+          const t = strike(rest[i * 4 + 2], rest[i * 4]);
+          steps[Math.min(STEPS - 1, Math.floor(t * (STEPS / RISE)))]++;
+        }
       }
     });
-    // In order, to count the pins that have risen: into buckets by value, then each bucket sorted on its own, which is
-    // the one sort's order in slices (the one sort was 0.2 s of a slow phone).
-    const B = 4096, per = B / (hi - lo), at = new Uint32Array(B + 1), sorted = new Float32Array(pins);
-    const bucket = (v: number) => Math.min(B - 1, Math.max(0, Math.floor((v - lo) * per)));
-    await slices(pins, (a, b) => { for (let i = a; i < b; i++) at[bucket(delays[i]) + 1]++; });
-    for (let k = 0; k < B; k++) at[k + 1] += at[k];
-    const fill = at.slice(0, B);
-    await slices(pins, (a, b) => { for (let i = a; i < b; i++) sorted[fill[bucket(delays[i])]++] = delays[i]; });
-    await slices(B, (a, b) => { for (let k = a; k < b; k++) sorted.subarray(at[k], at[k + 1]).sort(); }, 64);
+    for (let k = 1; k < STEPS; k++) steps[k] += steps[k - 1];
     await lamps(rand);
     const found: (Landmark | null)[] = PLACES.map(() => null);
     const mb = await marksBmp;
@@ -929,7 +976,7 @@ export function createPinTable(o: {
     await passesIn;
     if (!alive) return;
     tower = peak;
-    order = sorted;
+    order = steps;
     waterPins = Int32Array.from(wet);
     found.forEach((m, k) => (marks[k] = m));
     loaded = true;
@@ -1005,7 +1052,8 @@ export function createPinTable(o: {
   const quad = new THREE.Mesh(tri);
   quad.frustumCulled = false;
   passScene.add(quad);
-  const grid = { RES: RES.toFixed(1), NT: String(NT) };
+  // (GLEAM: 1 keeps an earlier, plainer rise for the portfolio's own small tables; the city's is always 0)
+  const grid = { RES: RES.toFixed(1), NT: String(NT), GLEAM: "0.0" };
   const pass = (frag: string, uniforms: Record<string, THREE.IUniform>) =>
     new THREE.ShaderMaterial({ vertexShader: PASS_VERT, fragmentShader: frag, uniforms, defines: grid, depthTest: false, depthWrite: false });
   const simA = target(NT), simB = target(NT), hRT = target(NT), r4 = target(NT / 4), r16 = target(NT / 16), r64 = target(NT / 64);
@@ -1068,6 +1116,7 @@ export function createPinTable(o: {
     };
     panel(2.6, 0.5, [-1.3, 0.75, -1.6], linear(2.3, 2.25, 2.15));
     panel(1.4, 1.4, [0.3, 1.8, 0.4], linear(0.7, 0.7, 0.72));
+    panel(0.15, 2.2, [1.65, 0.68, -0.75], linear(3.2, 3.8, 4.5));
     const rt = pmrem.fromScene(sc, 0, 0.01, 20);
     parts.forEach(p => { p.geometry.dispose(); (p.material as THREE.Material).dispose(); });
     return rt;
@@ -1253,6 +1302,7 @@ export function createPinTable(o: {
   const stand = (k: number) => heights[k] + liftOf(rest[k * 4 + 3]);
 
   function step(now: number, dt: number, still: boolean) {
+    if (rushing) introSpeed = Math.min(7, introSpeed + dt * 48);
     if (introT >= 0) introT = still ? RISE : Math.min(RISE + 1, introT + dt * introSpeed / SLOW);
     const intro = Math.max(introT, 0);
     const rising = loaded && intro < RISE;
@@ -1308,7 +1358,8 @@ export function createPinTable(o: {
     boatU.uBoatDip.value = simLive ? BOAT_DIP : 0;
     u.tSim.value = sim[simIdx].texture;
     hand.px = hand.x; hand.pz = hand.z;
-    if (rising || (loaded && !settled)) dirty = true;      // (and once more after the wave, so it ends risen)
+    // The bare table is static before first contact. Reuse its height pyramid and shadows until then.
+    if (loaded && !settled && intro >= 0.2) dirty = true;
     let lifting = false;
     for (const l of lifts) {
       if (l.y === l.to && l.v === 0) continue;
@@ -1386,10 +1437,12 @@ export function createPinTable(o: {
     /** How many pins have come up so far (the arrival's count). */
     get risen() {
       if (introT < 0 || !order.length) return 0;
-      const t = introT - 0.08;
-      let lo = 0, hi = order.length;
-      while (lo < hi) { const m = (lo + hi) >> 1; if (order[m] <= t) lo = m + 1; else hi = m; }
-      return lo;
+      // (within a step, the pins in it taken as evenly spread over it)
+      const x = (introT - 0.08) * (STEPS / RISE);
+      if (x < 0) return 0;
+      if (x >= STEPS) return order[STEPS - 1];
+      const k = Math.floor(x), below = k ? order[k - 1] : 0;
+      return Math.round(below + (order[k] - below) * (x - k));
     },
     /** Where landmark i (its place in PLACES) stands, or null: its middle in the grid, its tallest pin, its reach. */
     landmark(i: number) { return marks[i] ?? null; },
@@ -1413,7 +1466,7 @@ export function createPinTable(o: {
     /** Start the arrival (the canvas is showing). */
     arrive() { if (introT < 0 && loaded) { introT = 0; o.invalidate(); } },
     /** The visitor scrolled before the arrival was over: finish it quickly. */
-    rush() { introSpeed = 7; },
+    rush() { rushing = true; },
     get arriving() { return introT >= 0 && introT < RISE; },
     /** The arrival's clock: seconds of the rise (0 to RISE), -1 before it starts. */
     get intro() { return introT; },

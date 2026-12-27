@@ -59,11 +59,13 @@ void main() {
   vec3 acc = c0.rgb;
   float wsum = 1.0, fg = 0.0;
   float spin = ign(gl_FragCoord.xy) * 6.2831853;
+  vec2 dir = vec2(cos(spin), sin(spin));
+  const mat2 turn = mat2(-0.73736888, 0.67549029, -0.67549029, -0.73736888); // golden angle
   for (int i = 0; i < SAMPLES; i++) {
     float f = (float(i) + 0.5) / float(SAMPLES);
     float r = sqrt(f) * uRadius;
-    float a = float(i) * 2.3999632 + spin;
-    vec4 s = texture2D(tDown, vUv + vec2(cos(a), sin(a)) * r * uTexel);
+    vec4 s = texture2D(tDown, vUv + dir * r * uTexel);
+    dir = turn * dir;
     float size = abs(s.a);
     if (s.a > cc) size = min(size, abs(cc) * 2.0);      // farther: it can't cover a sharper pixel in front
     float w = smoothstep(r - 1.0, r + 1.0, size);
